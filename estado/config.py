@@ -22,7 +22,7 @@ SIBLINGS = {
     "sub-nocte": 3,
     "grafo-promotores": 3,  # Monday to Saturday
     "cartera-cotizadas": 3,  # Monday to Saturday
-    "depuracion-y-bano": 10,  # weekly
+    "depuracion-y-bano": 400,  # checks weekly, but rebuilds (and dates signals.json) only when a source publishes: yearly
     "acuiferos-francia": 3,
     "riesgo-tendidos-aves": 35,  # monthly
     "zona-inundable": 35,  # monthly
