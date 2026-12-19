@@ -59,3 +59,42 @@ def test_issue_plan():
 def test_report_lists_the_quiet_ones():
     text = H.report([H.Finding("a", "error", "a:x", "roto"), H.Finding("b", "info", "b:y", "nota")], ["a", "b"], TODAY)
     assert "**a**: roto" in text and "## Sin novedad\n\nb" in text and "<details>" in text
+
+
+class _Resp:
+    def __init__(self, data, status=200):
+        self.data, self.status_code, self.text = data, status, ""
+
+    def json(self):
+        return self.data
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise H.requests.HTTPError(str(self.status_code))
+
+
+def _own_check(monkeypatch, served):
+    """check() on estado-iba alone: a green diario.yml, and the panel it serves dated `served`."""
+    pages = {f"{H.config.PAGES}/estado-iba/datos/hub.json": _Resp({"generated": served})}
+    api = f"{H.config.API}/repos/{H.config.OWNER}/estado-iba"
+    pages[api] = _Resp({"pushed_at": "2026-10-15T08:00:00Z", "default_branch": "main"})
+    pages[f"{api}/actions/workflows"] = _Resp({"workflows": []})
+
+    class S:
+        def get(self, url, **kw):
+            return pages.get(url, _Resp({}, 404))
+
+    monkeypatch.setattr(H, "_session", lambda token: S())
+    monkeypatch.setattr(H.config, "SIBLINGS", {"estado-iba": 2})
+    return H.check(TODAY, None, set())
+
+
+def test_a_green_run_does_not_count_as_published(monkeypatch):
+    assert not _own_check(monkeypatch, "2026-10-14T08:15Z")
+    found = _own_check(monkeypatch, "2026-10-12T08:15Z")
+    assert [f.key for f in found] == ["estado-iba:viejo"] and "datos/hub.json" in found[0].text
+
+
+def test_the_panel_that_cannot_be_read_is_a_problem(monkeypatch):
+    monkeypatch.setattr(H, "SELF_DATA", "no/existe.json")
+    assert [f.key for f in _own_check(monkeypatch, "2026-10-15T08:15Z")] == ["estado-iba:datos"]

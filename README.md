@@ -176,6 +176,7 @@ Cada día a las 11:00 UTC, `salud.yml` revisa todos los proyectos hermanos, no s
 1. Busca los workflows programados de cada repositorio. Avisa si su última ejecución falló o si GitHub los ha apagado. GitHub apaga los cron de un repositorio público tras 60 días sin actividad, y a los 45 ya sale un aviso.
 2. Valida el `signals.json` publicado contra el contrato: campos, fechas y tipos. Un tipo que el contrato no recoge es un problema, porque el panel lo descarta sin avisar.
 3. Comprueba que el `signals.json` no esté viejo según el ritmo de cada proyecto (`SIBLINGS` en `estado/config.py`).
+   De este mismo repositorio, que no publica `signals.json`, mira la fecha de `datos/hub.json` en la web: lo que cuenta es lo publicado, no que la ejecución acabara en verde.
 
 Si encuentra algo, abre el issue «Salud de los proyectos hermanos». Cuando cambia la lista de problemas, lo comenta, y así avisa a quien vigile el repositorio. Si la lista no cambia, actualiza el informe sin avisar. Cuando ya no hay nada, lo cierra.
 

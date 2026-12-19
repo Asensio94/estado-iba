@@ -18,6 +18,7 @@ import requests
 from . import config, contract
 
 ISSUE_TITLE = "Salud de los proyectos hermanos"
+SELF, SELF_DATA = "estado-iba", "datos/hub.json"  # the panel checks its own published date too
 INACTIVE_WARN_DAYS = 45  # GitHub turns off the cron of a public repository after 60 days without activity
 FAILED = {"failure", "timed_out", "startup_failure"}
 _CRON = re.compile(r"^\s*-\s*cron:", re.MULTILINE)  # a commented-out cron does not count
@@ -79,14 +80,19 @@ def signals_findings(repo: str, doc: dict | None, today: date, max_age: int | No
                            + "; ".join(rep.errors[:3])))
     for w in rep.warnings:
         out.append(Finding(repo, "aviso", f"{repo}:aviso:{w.split(' ', 1)[1][:40]}", w))
+    return out + age_findings(repo, doc.get("generated"), today, max_age, "signals.json")
+
+
+def age_findings(repo: str, generated, today: date, max_age: int | None, file: str) -> list[Finding]:
+    """Too old for the pace of the project? A date that cannot be read is left to the schema."""
     try:
-        age = (today - date.fromisoformat(str(doc.get("generated", ""))[:10])).days
+        age = (today - date.fromisoformat(str(generated or "")[:10])).days
     except ValueError:
-        return out  # the schema already says what is wrong with the date
+        return []
     if max_age is not None and age > max_age:
-        out.append(Finding(repo, "error", f"{repo}:viejo",
-                           f"`signals.json` se generó hace {age} días; se espera al menos cada {max_age}."))
-    return out
+        return [Finding(repo, "error", f"{repo}:viejo",
+                        f"`{file}` se generó hace {age} días; se espera al menos cada {max_age}.")]
+    return []
 
 
 def issue_plan(old: list[str] | None, new: list[str]) -> str:
@@ -156,6 +162,13 @@ def _signals(s: requests.Session, repo: str) -> dict | None:
     return r.json()
 
 
+def _own_data(s: requests.Session) -> dict:
+    """This repository publishes no signals.json: what it serves is the panel itself."""
+    r = s.get(f"{config.PAGES}/{SELF}/{SELF_DATA}", timeout=120, headers={"Accept": "application/json"})
+    r.raise_for_status()
+    return r.json()
+
+
 def check(today: date, token: str | None, expected: set[str]) -> list[Finding]:
     """Every sibling in config.SIBLINGS; one that cannot be read is itself a finding, not a crash."""
     s = _session(token)
@@ -168,6 +181,12 @@ def check(today: date, token: str | None, expected: set[str]) -> list[Finding]:
             out += workflow_findings(repo, _day(info["pushed_at"]), _workflows(s, repo, info["default_branch"]), today)
         except (requests.RequestException, KeyError, ValueError) as e:
             out.append(Finding(repo, "error", f"{repo}:github", f"No se pudo leer de GitHub: {e}"))
+        if repo == SELF:  # a green run is not a published panel: what counts is the date it serves
+            try:
+                out += age_findings(repo, _own_data(s).get("generated"), today, max_age, SELF_DATA)
+            except (requests.RequestException, ValueError) as e:
+                out.append(Finding(repo, "error", f"{repo}:datos", f"No se pudo leer `{SELF_DATA}`: {e}"))
+            continue
         try:
             out += signals_findings(repo, _signals(s, repo), today, max_age, repo in expected)
         except (requests.RequestException, ValueError) as e:
