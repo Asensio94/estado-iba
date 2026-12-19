@@ -46,4 +46,4 @@ jobs:
           git diff --cached --quiet && exit 0
           git commit -m "Luz nocturna del $(date -u +%F)"
           git pull --rebase
-          git push
+          bash scripts/push_with_retry.sh
