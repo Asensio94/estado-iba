@@ -18,7 +18,11 @@ import requests
 from . import config, contract
 
 ISSUE_TITLE = "Salud de los proyectos hermanos"
-SELF, SELF_DATA = "estado-iba", "datos/hub.json"  # the panel checks its own published date too
+SELF = "estado-iba"
+# The panel checks the date it serves too, one panel per country and each on its own: a French build
+# that fails while the Spanish one lands must not hide behind it. Key prefix -> published file.
+SELF_PANELS = {SELF: "datos/hub.json", f"{SELF}:fr": "fr/datos/hub.json"}
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}(?:T|$)")
 INACTIVE_WARN_DAYS = 45  # GitHub turns off the cron of a public repository after 60 days without activity
 FAILED = {"failure", "timed_out", "startup_failure"}
 _CRON = re.compile(r"^\s*-\s*cron:", re.MULTILINE)  # a commented-out cron does not count
@@ -83,16 +87,32 @@ def signals_findings(repo: str, doc: dict | None, today: date, max_age: int | No
     return out + age_findings(repo, doc.get("generated"), today, max_age, "signals.json")
 
 
-def age_findings(repo: str, generated, today: date, max_age: int | None, file: str) -> list[Finding]:
-    """Too old for the pace of the project? A date that cannot be read is left to the schema."""
+def age_findings(repo: str, generated, today: date, max_age: int | None, file: str,
+                 prefix: str | None = None) -> list[Finding]:
+    """Too old for the pace of the project? A date that cannot be read is left to the schema (the
+    siblings'; see panel_findings for this repository's own). prefix replaces repo in the key."""
     try:
         age = (today - date.fromisoformat(str(generated or "")[:10])).days
     except ValueError:
         return []
     if max_age is not None and age > max_age:
-        return [Finding(repo, "error", f"{repo}:viejo",
+        return [Finding(repo, "error", f"{prefix or repo}:viejo",
                         f"`{file}` se generó hace {age} días; se espera al menos cada {max_age}.")]
     return []
+
+
+def panel_findings(prefix: str, doc, today: date, max_age: int | None, file: str) -> list[Finding]:
+    """One of this repository's own panels, as served: no schema stands behind it, so a missing or
+    unreadable `generated` is a problem here, never silence. prefix is its key in SELF_PANELS."""
+    generated = doc.get("generated") if isinstance(doc, dict) else None
+    try:
+        if not _DAY.match(generated):
+            raise ValueError
+        date.fromisoformat(generated[:10])
+    except (TypeError, ValueError):
+        return [Finding(SELF, "error", f"{prefix}:fecha",
+                        f"`{file}` no trae una fecha `generated` legible ({generated!r}): no se sabe de cuándo es.")]
+    return age_findings(SELF, generated, today, max_age, file, prefix)
 
 
 def issue_plan(old: list[str] | None, new: list[str]) -> str:
@@ -162,9 +182,9 @@ def _signals(s: requests.Session, repo: str) -> dict | None:
     return r.json()
 
 
-def _own_data(s: requests.Session) -> dict:
+def _own_data(s: requests.Session, file: str):
     """This repository publishes no signals.json: what it serves is the panel itself."""
-    r = s.get(f"{config.PAGES}/{SELF}/{SELF_DATA}", timeout=120, headers={"Accept": "application/json"})
+    r = s.get(f"{config.PAGES}/{SELF}/{file}", timeout=120, headers={"Accept": "application/json"})
     r.raise_for_status()
     return r.json()
 
@@ -182,10 +202,11 @@ def check(today: date, token: str | None, expected: set[str]) -> list[Finding]:
         except (requests.RequestException, KeyError, ValueError) as e:
             out.append(Finding(repo, "error", f"{repo}:github", f"No se pudo leer de GitHub: {e}"))
         if repo == SELF:  # a green run is not a published panel: what counts is the date it serves
-            try:
-                out += age_findings(repo, _own_data(s).get("generated"), today, max_age, SELF_DATA)
-            except (requests.RequestException, ValueError) as e:
-                out.append(Finding(repo, "error", f"{repo}:datos", f"No se pudo leer `{SELF_DATA}`: {e}"))
+            for prefix, file in SELF_PANELS.items():
+                try:
+                    out += panel_findings(prefix, _own_data(s, file), today, max_age, file)
+                except (requests.RequestException, ValueError) as e:
+                    out.append(Finding(repo, "error", f"{prefix}:datos", f"No se pudo leer `{file}`: {e}"))
             continue
         try:
             out += signals_findings(repo, _signals(s, repo), today, max_age, repo in expected)

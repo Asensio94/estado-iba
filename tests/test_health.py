@@ -66,6 +66,8 @@ class _Resp:
         self.data, self.status_code, self.text = data, status, ""
 
     def json(self):
+        if isinstance(self.data, Exception):
+            raise self.data
         return self.data
 
     def raise_for_status(self):
@@ -73,9 +75,18 @@ class _Resp:
             raise H.requests.HTTPError(str(self.status_code))
 
 
-def _own_check(monkeypatch, served):
-    """check() on estado-iba alone: a green diario.yml, and the panel it serves dated `served`."""
-    pages = {f"{H.config.PAGES}/estado-iba/datos/hub.json": _Resp({"generated": served})}
+FRESH, OLD = "2026-10-14T08:15Z", "2026-10-12T08:15Z"
+
+
+def _served(value):
+    return value if isinstance(value, _Resp) else _Resp({"generated": value})
+
+
+def _own_check(monkeypatch, es, fr=FRESH):
+    """check() on estado-iba alone: a green diario.yml, and the panels it serves dated `es` and `fr`
+    (a date, or a whole response)."""
+    pages = {f"{H.config.PAGES}/estado-iba/datos/hub.json": _served(es),
+             f"{H.config.PAGES}/estado-iba/fr/datos/hub.json": _served(fr)}
     api = f"{H.config.API}/repos/{H.config.OWNER}/estado-iba"
     pages[api] = _Resp({"pushed_at": "2026-10-15T08:00:00Z", "default_branch": "main"})
     pages[f"{api}/actions/workflows"] = _Resp({"workflows": []})
@@ -90,11 +101,73 @@ def _own_check(monkeypatch, served):
 
 
 def test_a_green_run_does_not_count_as_published(monkeypatch):
-    assert not _own_check(monkeypatch, "2026-10-14T08:15Z")
-    found = _own_check(monkeypatch, "2026-10-12T08:15Z")
+    assert not _own_check(monkeypatch, FRESH)
+    found = _own_check(monkeypatch, OLD)
     assert [f.key for f in found] == ["estado-iba:viejo"] and "datos/hub.json" in found[0].text
 
 
+def test_each_country_panel_is_watched_on_its_own(monkeypatch):
+    found = _own_check(monkeypatch, FRESH, OLD)  # the 18 Dec case: Spain lands, France stays behind
+    assert [f.key for f in found] == ["estado-iba:fr:viejo"] and "`fr/datos/hub.json`" in found[0].text
+    found = _own_check(monkeypatch, OLD, OLD)
+    assert [f.key for f in found] == ["estado-iba:viejo", "estado-iba:fr:viejo"]
+
+
+def test_a_panel_without_a_readable_date_is_a_problem(monkeypatch):
+    for bad in (None, "", "ayer", "2026-13-45T08:15Z", 20261014):
+        found = _own_check(monkeypatch, FRESH, bad)
+        assert [(f.key, f.level) for f in found] == [("estado-iba:fr:fecha", "error")], bad
+    assert [f.key for f in _own_check(monkeypatch, _Resp({}), FRESH)] == ["estado-iba:fecha"]
+    assert [f.key for f in _own_check(monkeypatch, _Resp([]), FRESH)] == ["estado-iba:fecha"]
+
+
 def test_the_panel_that_cannot_be_read_is_a_problem(monkeypatch):
-    monkeypatch.setattr(H, "SELF_DATA", "no/existe.json")
-    assert [f.key for f in _own_check(monkeypatch, "2026-10-15T08:15Z")] == ["estado-iba:datos"]
+    assert [f.key for f in _own_check(monkeypatch, FRESH, _Resp({}, 404))] == ["estado-iba:fr:datos"]
+    assert [f.key for f in _own_check(monkeypatch, _Resp({}, 500), FRESH)] == ["estado-iba:datos"]
+    bad_json = _Resp(H.requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0))
+    assert [f.key for f in _own_check(monkeypatch, FRESH, bad_json)] == ["estado-iba:fr:datos"]
+
+
+def _issue_session(monkeypatch, issue):
+    """A fake GitHub for sync_issue: `issue` is the open health issue (a dict) or None; calls are logged."""
+    calls = []
+
+    class S:
+        def get(self, url, **kw):
+            return _Resp([issue] if issue else [])
+
+        def post(self, url, json=None, **kw):
+            calls.append(("post", url.rsplit("/", 1)[-1], json))
+            return _Resp({})
+
+        def patch(self, url, json=None, **kw):
+            calls.append(("patch", url.rsplit("/", 1)[-1], json))
+            if issue and "body" in json:
+                issue["body"] = json["body"]
+            return _Resp({})
+
+    monkeypatch.setattr(H, "_session", lambda token: S())
+    return calls
+
+
+def test_the_alert_goes_away_when_the_panel_is_fresh_again(monkeypatch):
+    days = {k: _own_check(monkeypatch, *v) for k, v in
+            {"fr old": (FRESH, OLD), "both old": (OLD, OLD), "es old": (OLD, FRESH), "fresh": (FRESH, FRESH)}.items()}
+    calls = _issue_session(monkeypatch, None)
+    assert H.sync_issue(days["fr old"], "informe", "o/r", "t") == "create"
+    body = calls[0][2]["body"]
+    assert '<!-- claves: ["estado-iba:fr:viejo"] -->' in body
+
+    issue = {"number": 7, "title": H.ISSUE_TITLE, "body": body}
+    calls = _issue_session(monkeypatch, issue)
+    assert H.sync_issue(days["both old"], "informe", "o/r", "t") == "comment"
+    assert calls[-1][2]["body"].startswith("Nuevo: `estado-iba:viejo`")
+
+    calls = _issue_session(monkeypatch, issue)  # France recovers first: said, and only France
+    assert H.sync_issue(days["es old"], "informe", "o/r", "t") == "comment"
+    assert calls[-1][2]["body"].startswith("Resuelto: `estado-iba:fr:viejo`")
+    assert '<!-- claves: ["estado-iba:viejo"] -->' in issue["body"]
+
+    calls = _issue_session(monkeypatch, issue)  # then Spain: nothing left, the issue is closed
+    assert H.sync_issue(days["fresh"], "informe", "o/r", "t") == "close"
+    assert calls[-1] == ("patch", "7", {"state": "closed"})
