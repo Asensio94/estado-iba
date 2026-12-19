@@ -17,21 +17,27 @@ _session = requests.Session()
 _session.headers["User-Agent"] = "estado-iba (+https://github.com/Asensio94/estado-iba)"
 
 
-def _get(url: str) -> bytes:
-    return _response(url).content
+# Seconds to wait before each new attempt after a timeout or a 5xx. The siblings are on Pages and come back in
+# seconds; outside servers such as the EEA map service can stay down for minutes (503 on 2026-12-03).
+QUICK = (5, 10)
+PATIENT = (30, 120, 300, 600)
 
 
-def _response(url: str) -> requests.Response:
-    for attempt in range(3):
+def _get(url: str, waits: tuple[int, ...] = QUICK) -> bytes:
+    return _response(url, waits).content
+
+
+def _response(url: str, waits: tuple[int, ...] = QUICK) -> requests.Response:
+    for attempt in range(len(waits) + 1):
         try:
             r = _session.get(url, timeout=180)
             r.raise_for_status()
             return r
         except requests.RequestException as e:
             missing = isinstance(e, requests.HTTPError) and e.response is not None and e.response.status_code < 500
-            if missing or attempt == 2:  # a file that is not there will not appear by asking again
+            if missing or attempt == len(waits):  # a file that is not there will not appear by asking again
                 raise
-            time.sleep(5 * (attempt + 1))
+            time.sleep(waits[attempt])
     raise AssertionError("unreachable")
 
 
@@ -64,8 +70,8 @@ def caudal() -> tuple[list[dict], dict[str, list[dict]], list[dict]]:
     return stations, flows, req
 
 
-def get_json(url: str) -> dict:
-    return json.loads(_get(url).decode("utf-8"))
+def get_json(url: str, waits: tuple[int, ...] = QUICK) -> dict:
+    return json.loads(_get(url, waits).decode("utf-8"))
 
 
 def get_csv(url: str) -> list[dict]:

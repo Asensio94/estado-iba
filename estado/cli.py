@@ -40,7 +40,7 @@ def _try(name: str, fn, failed: list[str]):
 
 def _sites(country: str = "ES") -> dict[str, dict]:
     if country == "FR":
-        return france.load_sites(sources.get_json(france.SPA_URL))
+        return france.load_sites(sources.get_json(france.SPA_URL, sources.PATIENT))
     return I.load_sites(sources.get_json(config.SITES_URL), config.SITE_KIND)
 
 
